@@ -53,6 +53,10 @@ import {
 import { setPageBackground } from './pdf/pageBackground';
 import { backUp, type BackupReason } from './backups';
 
+// Rearranging one outline entry, without saying which: the commands in
+// main.ts name the action and the view supplies the entry that has focus.
+export type BookmarkRearrange = { kind: 'move'; by: -1 | 1 } | { kind: 'indent' } | { kind: 'outdent' };
+
 // A page's size as it is seen: its crop box, the part a reader shows, turned
 // the way the page is turned — so a page added after it, upright and
 // uncropped, comes out the same shape on screen.
@@ -557,6 +561,16 @@ export class PdfAnnotateView extends FileView {
 	// outlives the keystroke that started it.
 	private navPanel: HTMLElement | null = null;
 	private navOutline: HTMLElement | null = null;
+	// The outline entry the keyboard is on, so a command can rearrange "this
+	// one" without the panel having a selection of its own. Set as a row
+	// takes focus, which is what clicking or tabbing to one does.
+	private focusedBookmark: { path: number[]; title: string; pageNumber: number } | null = null;
+	// An entry to put the focus back on once the panel has been rebuilt.
+	// Rearranging one rewrites the file and reloads the view, which would
+	// otherwise drop the focus and end a run of keystrokes after the first.
+	// Found by title and page rather than by path: a path is exactly what the
+	// change just altered.
+	private refocusBookmark: { title: string; pageNumber: number } | null = null;
 	// Supersedes an in-flight document search. Separate from renderToken:
 	// a second search within the same file has to cancel the first, and
 	// bumping the render token would cancel the whole page pipeline.
@@ -3423,6 +3437,10 @@ export class PdfAnnotateView extends FileView {
 		const host = this.navOutline;
 		if (!host) return;
 		host.empty();
+		// The rows that focus pointed at are gone. A command firing on the
+		// old path would be refused by the title check in outline.ts, but
+		// there is no reason to let it get that far.
+		this.focusedBookmark = null;
 		const heading = host.createDiv({ cls: 'inkling-nav-heading inkling-nav-outline-heading' });
 		heading.createSpan({ text: 'Outline' });
 		this.bookmarkButton(heading, 'plus', '+', 'Bookmark this page', () => {
@@ -3442,6 +3460,12 @@ export class PdfAnnotateView extends FileView {
 			row.addEventListener('click', () => this.goFromPanel(pageNumber));
 
 			const { title, path } = entry;
+			// What the rearranging commands act on. Focus, not a selection of
+			// the panel's own: tabbing to a row or clicking it is already how
+			// one is singled out, and it is what a screen reader follows.
+			row.addEventListener('focus', () => {
+				this.focusedBookmark = { path: [...path], title, pageNumber };
+			});
 			const hasChildren = (entries[index + 1]?.depth ?? 0) > entry.depth;
 			const actions = line.createDiv({ cls: 'inkling-nav-entry-actions' });
 			this.bookmarkButton(actions, 'plus', '+', 'Add a bookmark for this page under this one', () => {
@@ -3451,6 +3475,13 @@ export class PdfAnnotateView extends FileView {
 			this.bookmarkButton(actions, 'pencil', '✎', 'Rename', () => {
 				this.nameBookmark('Rename bookmark', title, (name) => this.changeBookmark({ kind: 'rename', path, expected: title, title: name }));
 			});
+			// Behind one button rather than four more on the row: on a phone
+			// every action is always shown, and seven of them would not fit
+			// beside a title. The menu also names them, which four more icons
+			// would not.
+			this.bookmarkButton(actions, 'more-horizontal', '⋯', 'Move or indent', (anchor) => {
+				this.rearrangeMenu(anchor, { path, title, pageNumber });
+			});
 			this.bookmarkButton(actions, 'trash-2', '✕', 'Remove', () => {
 				const remove = () => this.changeBookmark({ kind: 'remove', path, expected: title });
 				if (hasChildren) new RemoveBookmarkModal(this.app, title, remove).open();
@@ -3458,15 +3489,71 @@ export class PdfAnnotateView extends FileView {
 			});
 		}
 		this.markCurrentChapter();
+		this.applyBookmarkFocus();
 	}
 
-	private bookmarkButton(host: HTMLElement, icon: string, fallback: string, tooltip: string, run: () => void): void {
+	// The entry a rearrangement moved, focused again now the panel holding it
+	// has been rebuilt. Called from both ends of that rebuild — the panel is
+	// reshown and the outline is reloaded independently of each other — and
+	// does nothing until both have happened.
+	private applyBookmarkFocus(): void {
+		const wanted = this.refocusBookmark;
+		const host = this.navOutline;
+		if (!wanted || !host || this.navPanel?.hidden !== false) return;
+		for (const row of Array.from(host.querySelectorAll<HTMLElement>('.inkling-nav-entry'))) {
+			if (row.dataset.page !== String(wanted.pageNumber)) continue;
+			if (row.querySelector('.inkling-nav-entry-title')?.textContent !== wanted.title) continue;
+			this.refocusBookmark = null;
+			row.focus();
+			return;
+		}
+	}
+
+	// Up, down, in or out, for one entry.
+	private rearrangeMenu(anchor: HTMLElement, entry: { path: number[]; title: string; pageNumber: number }): void {
+		const menu = new Menu();
+		const items: Array<[string, string, BookmarkRearrange]> = [
+			['Move up', 'chevron-up', { kind: 'move', by: -1 }],
+			['Move down', 'chevron-down', { kind: 'move', by: 1 }],
+			['Indent', 'chevron-right', { kind: 'indent' }],
+			['Outdent', 'chevron-left', { kind: 'outdent' }],
+		];
+		for (const [label, icon, how] of items) {
+			menu.addItem((item) =>
+				item
+					.setTitle(label)
+					.setIcon(icon)
+					.onClick(() => this.rearrangeBookmark(entry, how)),
+			);
+		}
+		const rect = anchor.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+	}
+
+	// One entry moved, with the focus following it so a run of keystrokes
+	// carries an entry as far as it is meant to go.
+	private rearrangeBookmark(entry: { path: number[]; title: string; pageNumber: number }, how: BookmarkRearrange): void {
+		this.refocusBookmark = { title: entry.title, pageNumber: entry.pageNumber };
+		const common = { path: entry.path, expected: entry.title };
+		this.changeBookmark(how.kind === 'move' ? { kind: 'move', ...common, by: how.by } : { kind: how.kind, ...common });
+	}
+
+	// For the commands in main.ts: the entry the keyboard is on, rearranged.
+	// False when there is none, so the command does not offer itself.
+	rearrangeFocusedBookmark(how: BookmarkRearrange, checking: boolean): boolean {
+		const entry = this.focusedBookmark;
+		if (!entry || this.navPanel?.hidden !== false) return false;
+		if (!checking) this.rearrangeBookmark(entry, how);
+		return true;
+	}
+
+	private bookmarkButton(host: HTMLElement, icon: string, fallback: string, tooltip: string, run: (button: HTMLElement) => void): void {
 		const button = host.createEl('button', { cls: 'inkling-nav-bookmark-action' });
 		button.type = 'button';
 		setIconOrText(button, icon, fallback);
 		setTooltip(button, tooltip);
 		button.setAttribute('aria-label', tooltip);
-		button.addEventListener('click', run);
+		button.addEventListener('click', () => run(button));
 	}
 
 	private nameBookmark(heading: string, initial: string, done: (title: string) => void): void {
@@ -3492,7 +3579,9 @@ export class PdfAnnotateView extends FileView {
 			if (changed && panelOpen && this.navPanel) {
 				this.navPanel.hidden = false;
 				this.markCurrentChapter();
+				this.applyBookmarkFocus();
 			}
+			if (!changed) this.refocusBookmark = null;
 		});
 	}
 

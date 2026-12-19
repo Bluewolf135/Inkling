@@ -28,7 +28,7 @@ export interface RawOutlineItem {
 // How deep an outline is walked. A malformed document can describe a cyclic
 // or absurdly deep tree, and this is a list in a side panel, not a data
 // structure anyone needs in full.
-const MAX_OUTLINE_DEPTH = 6;
+export const MAX_OUTLINE_DEPTH = 6;
 
 export async function flattenOutline(
 	items: readonly RawOutlineItem[] | null | undefined,
