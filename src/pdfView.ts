@@ -38,6 +38,7 @@ import {
 } from './pdf/infiniteCanvas';
 import { maxWriteIntervalMs } from './pdf/saveCadence';
 import { placeWithin } from './pdf/popoverPlacement';
+import { pdfSource } from './pdf/pdfSource';
 import { defaultSettings, type InklingSettings } from './settings';
 import {
 	applyTemplateStyle,
@@ -1046,7 +1047,7 @@ export class PdfAnnotateView extends FileView {
 
 		let pdf: PDFDocumentProxy;
 		try {
-			pdf = await withTimeout(getDocument({ data: displayBytes, isEvalSupported: false }).promise, PDF_LOAD_TIMEOUT_MS, 'Inkling: timed out opening this PDF.');
+			pdf = await withTimeout(getDocument(pdfSource(displayBytes)).promise, PDF_LOAD_TIMEOUT_MS, 'Inkling: timed out opening this PDF.');
 		} catch (error) {
 			console.error('Inkling: failed to open this PDF for rendering.', error);
 			new Notice('Inkling: could not open this PDF for annotating — try again, or reopen it in reading view.');
@@ -2661,7 +2662,7 @@ export class PdfAnnotateView extends FileView {
 	// and nothing visibly reloads. The stroke being drawn finishes first.
 	private async showGrownPage(opened: OpenResult, growth: Growth, token: number): Promise<void> {
 		const pdf = await withTimeout(
-			getDocument({ data: opened.displayBytes, isEvalSupported: false }).promise,
+			getDocument(pdfSource(opened.displayBytes)).promise,
 			PDF_LOAD_TIMEOUT_MS,
 			'Inkling: timed out opening this PDF.',
 		);

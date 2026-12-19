@@ -1,6 +1,6 @@
 import annotationWriterWorkerSource from 'inline-worker:annotation-writer';
 import pdfWorkerSource from 'inline-worker:pdf';
-import { FileView, ItemView, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
+import { FileView, ItemView, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
 import { GlobalWorkerOptions } from 'pdfjs-dist';
 import { ToolState } from './annotate';
 import { normalizeToolbarLayout } from './annotate/toolbarLayout';
@@ -16,6 +16,7 @@ import { readCorePdfPage } from './coreViews';
 import { startStylusCheck } from './stylusCheck';
 import { BackupModal, listBackups } from './backups';
 import { setAnnotationWriterWorkerSourceProvider } from './pdf/annotationWriterClient';
+import { glyphPathsWanted, setPdfGlyphPathsProvider } from './pdf/pdfSource';
 import { CORE_PDF_VIEW_TYPE, PdfAnnotateView, VIEW_TYPE_PDF } from './pdfView';
 import { defaultSettings, normalizeSettings, type InklingSettings } from './settings';
 import { InklingSettingTab } from './settingsTab';
@@ -60,6 +61,11 @@ export default class InklingPlugin extends Plugin {
 	async onload() {
 		this.settings = normalizeSettings(await this.loadData());
 		this.addSettingTab(new InklingSettingTab(this.app, this));
+		// Read on every getDocument() rather than resolved once, so changing
+		// the setting reaches the next PDF opened without a reload. Which
+		// device this is cannot be asked from pdfSource itself: that module
+		// is shared with PDF reading, which stays free of the Obsidian API.
+		setPdfGlyphPathsProvider(() => glyphPathsWanted(this.settings.pdfFontRendering, Platform.isMobile));
 		// Applied here rather than inside ToolState, which has no idea
 		// settings exist — it is shared with surfaces that have no
 		// settings tab behind them.
