@@ -147,8 +147,12 @@ your notes get updated when pages move, get added or get deleted, including
 a "page 12" written in the link's text. A link to a deleted page is left
 alone, and Inkling tells you.
 
-**Bookmarks.** Add, nest, rename and remove them in the outline panel.
-They're the PDF's own table of contents, so every other reader shows them.
+**Bookmarks.** Add, nest, rename, remove and rearrange them in the outline
+panel. Move one up or down its level, or indent and outdent it to change
+what it sits under — whatever is beneath it travels with it. The four are
+commands as well, acting on the entry the panel has focus on, so a messy
+table of contents can be tidied from the keyboard. They're the PDF's own
+table of contents, so every other reader shows them.
 
 **Import** the pages of another PDF after the page you're on, or place a
 picture from the vault or from your device's file picker, which on a phone
@@ -204,6 +208,7 @@ current state as a backup too, so a restore can't lose anything either.
 | Turn, duplicate or delete pages            | **Manage pages** → select them → the buttons above the list.                                                                                          |
 | Export pages                               | **Manage pages** → select them → **Export** → new PDF or PNG.                                                                                         |
 | Add a bookmark                             | Outline panel → **+** next to "Outline" bookmarks the page you're on.                                                                                 |
+| Reorder or re-nest a bookmark              | Outline panel → **⋯** on the entry → **Move up / Move down / Indent / Outdent**, or bind the four commands.                                         |
 | Type on a page                             | Text tool (`t`) → tap → type → tap somewhere else.                                                                                                    |
 | Dashed lines, filled shapes, double arrows | Press the shape tool that's already selected.                                                                                                         |
 | Delete a page                              | In Obsidian's reader, long-press or right-click its thumbnail → **Delete page**.                                                                      |
@@ -235,7 +240,9 @@ In the annotate view:
 | `Mod+=` / `Mod+-` / `Mod+0` | Zoom in / out / reset                     |
 
 `Mod` is Ctrl on Windows and Linux, Cmd on macOS. Undo and redo are also
-commands in the palette, so you can bind them to whatever you want.
+commands in the palette, so you can bind them to whatever you want — as are
+**Move bookmark up / down**, **Indent bookmark** and **Outdent bookmark**,
+which come unbound and act on the outline entry you've clicked or tabbed to.
 
 ## Installing
 

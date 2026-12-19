@@ -1,5 +1,6 @@
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString } from 'pdf-lib';
 import { riskyFeatures } from './compatibility';
+import { MAX_OUTLINE_DEPTH } from './navigation';
 
 // A PDF's bookmarks — its outline, the table of contents a reader shows in
 // its sidebar — and changing them. Written into the file, so they are there
@@ -9,13 +10,25 @@ import { riskyFeatures } from './compatibility';
 // level, which is the same position pdf.js reports it at when the panel lists
 // them. The title is checked as well before anything is changed, so that a
 // file that moved under a stale list cannot have the wrong entry renamed.
+//
+// Reordering and re-nesting work on the same links as the rest: an outline is
+// a tree of doubly linked sibling lists, so moving an entry is unlinking it
+// from one list and linking it into another. Everything beneath it comes
+// along, since it is reached through the entry itself — a chapter moves with
+// its sections.
 
 export type BookmarkPath = readonly number[];
 
 export type BookmarkChange =
 	| { kind: 'add'; title: string; pageNumber: number; inside: BookmarkPath | null }
 	| { kind: 'rename'; path: BookmarkPath; expected: string; title: string }
-	| { kind: 'remove'; path: BookmarkPath; expected: string };
+	| { kind: 'remove'; path: BookmarkPath; expected: string }
+	// Up or down among its siblings, by one place.
+	| { kind: 'move'; path: BookmarkPath; expected: string; by: -1 | 1 }
+	// Under the sibling above it, as that one's last child.
+	| { kind: 'indent'; path: BookmarkPath; expected: string }
+	// Out to sit after whatever it was under.
+	| { kind: 'outdent'; path: BookmarkPath; expected: string };
 
 export type BookmarkResult = { kind: 'changed'; bytes: Uint8Array } | { kind: 'refused'; reason: string };
 
@@ -149,6 +162,57 @@ export function applyBookmarkChange(doc: PDFDocument, change: BookmarkChange): s
 		const left = found.siblings.filter((ref) => ref !== found.ref);
 		linkSiblings(doc, found.parent, found.parentRef, left);
 		deleteEntry(doc, found.ref);
+		recount(doc, root);
+		return null;
+	}
+
+	// Reordering and re-nesting. Each is one entry out of its sibling list and
+	// into another place in the tree; what hangs beneath it is never touched,
+	// so it travels with it.
+	if (change.kind === 'move' || change.kind === 'indent' || change.kind === 'outdent') {
+		const found = find(doc, root, rootRef, change.path);
+		if (!found || comparable(titleOf(found.item)) !== comparable(change.expected)) return STALE;
+		const { parent, parentRef, siblings, index, ref } = found;
+		// The list it is leaving. For a move this is also the list it rejoins,
+		// one place along.
+		const without = siblings.filter((each) => each !== ref);
+
+		if (change.kind === 'move') {
+			const to = index + change.by;
+			if (to < 0 || to >= siblings.length) {
+				return `it is already the ${change.by < 0 ? 'first' : 'last'} bookmark at its level`;
+			}
+			linkSiblings(doc, parent, parentRef, [...without.slice(0, to), ref, ...without.slice(to)]);
+			// No deeper count changes — nothing entered or left a parent — but
+			// a file whose counts were already wrong is put right by this.
+			recount(doc, root);
+			return null;
+		}
+
+		if (change.kind === 'indent') {
+			const aboveRef = siblings[index - 1];
+			if (!aboveRef) return 'there is no bookmark above it at the same level for it to go under';
+			// Deeper than the outline is read, an entry would disappear from
+			// the very list it is being rearranged in.
+			if (change.path.length > MAX_OUTLINE_DEPTH) return 'it is already as deep as a bookmark can go';
+			const above = doc.context.lookup(aboveRef, PDFDict);
+			linkSiblings(doc, parent, parentRef, without);
+			linkSiblings(doc, above, aboveRef, [...siblingsOf(doc, above), ref]);
+			recount(doc, root);
+			return null;
+		}
+
+		if (change.path.length < 2) return 'it is already at the top level';
+		// The entry it sits under, found as an entry in its own right: that
+		// gives the list to rejoin and the place in it to take.
+		const over = find(doc, root, rootRef, change.path.slice(0, -1));
+		if (!over) return STALE;
+		linkSiblings(doc, parent, parentRef, without);
+		linkSiblings(doc, over.parent, over.parentRef, [
+			...over.siblings.slice(0, over.index + 1),
+			ref,
+			...over.siblings.slice(over.index + 1),
+		]);
 		recount(doc, root);
 		return null;
 	}
