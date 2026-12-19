@@ -25,9 +25,10 @@ CI has passed. It never takes a force push.
    (`git fetch && git rebase origin/dev`) so it lands as a straight line. A
    feature branch is yours to rewrite until it is merged; `dev` and `Trunk`
    never are.
-4. Open a pull request into `dev`. CI runs on it. Merge with **Rebase and
-   merge**, which keeps each commit and its message. The branch is deleted
-   on merge.
+4. Open a pull request into `dev`. CI runs on it. Merge with **Create a
+   merge commit** — the only method this repository allows; rebase and
+   squash merging are both turned off, and `gh pr merge --rebase` is
+   refused outright. The branch is deleted on merge.
 
 ### Testing on real devices
 
