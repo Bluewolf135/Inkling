@@ -1751,10 +1751,10 @@ export class AnnotationController {
 		const selected = this.store.getPage(pageNumber).filter((a) => ids.has(a.id));
 		if (selected.length === 0) return false;
 		clipboard = { annotations: selected, unit: this.unitScale(pageNumber) };
-		if (pasteHintShown) new Notice('Copied.', 1500);
+		if (pasteHintShown) new Notice('Inkling: copied.', 1500);
 		else {
 			pasteHintShown = true;
-			new Notice('Copied. To paste, hold the lasso on the spot it should go — or press Ctrl+V — and tap the paste button.', 6000);
+			new Notice('Inkling: copied. To paste, hold the lasso on the spot it should go — or press Ctrl+V — and tap the paste button.', 6000);
 		}
 		this.notify();
 		return true;

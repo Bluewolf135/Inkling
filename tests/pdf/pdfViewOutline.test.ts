@@ -11,9 +11,12 @@ import { openPdfView } from '../harness/pdfView';
 
 interface Innards {
 	focusedBookmark: { path: number[]; title: string; pageNumber: number } | null;
-	refocusBookmark: { title: string; pageNumber: number } | null;
+	refocusBookmark: { title: string; pageNumber: number; file: unknown } | null;
 	navPanel: { hidden: boolean } | null;
+	navOutline: HTMLElement | null;
+	currentFile: unknown;
 	changeBookmark(change: BookmarkChange): void;
+	applyBookmarkFocus(): void;
 }
 
 function onOutline(options: { focused?: boolean; panelOpen?: boolean } = {}) {
@@ -77,6 +80,20 @@ describe('rearranging the focused bookmark', () => {
 	it('asks for the focus back on the entry it moved', () => {
 		const panel = onOutline();
 		panel.rearrange({ kind: 'move', by: 1 });
-		expect(panel.innards.refocusBookmark).toEqual({ title: 'Two.a', pageNumber: 4 });
+		expect(panel.innards.refocusBookmark).toMatchObject({ title: 'Two.a', pageNumber: 4 });
+	});
+
+	// A request that was never met must not outlive the file it was made in.
+	// Another PDF opened in the same leaf rebuilds the panel, and a row there
+	// reading the same title on the same page is a different entry entirely.
+	it('drops a pending focus request when another file is open', () => {
+		const panel = onOutline();
+		panel.rearrange({ kind: 'move', by: 1 });
+		expect(panel.innards.refocusBookmark).not.toBeNull();
+
+		panel.innards.navOutline = document.createElement('div');
+		panel.innards.currentFile = { path: 'Notes/Another.pdf' };
+		panel.innards.applyBookmarkFocus();
+		expect(panel.innards.refocusBookmark).toBeNull();
 	});
 });
