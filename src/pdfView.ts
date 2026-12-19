@@ -569,8 +569,10 @@ export class PdfAnnotateView extends FileView {
 	// Rearranging one rewrites the file and reloads the view, which would
 	// otherwise drop the focus and end a run of keystrokes after the first.
 	// Found by title and page rather than by path: a path is exactly what the
-	// change just altered.
-	private refocusBookmark: { title: string; pageNumber: number } | null = null;
+	// change just altered. Tied to the file it was made in, so a request left
+	// unmet cannot reach across to the next PDF opened here and take the
+	// focus to a row that merely happens to read the same.
+	private refocusBookmark: { title: string; pageNumber: number; file: TFile | null } | null = null;
 	// Supersedes an in-flight document search. Separate from renderToken:
 	// a second search within the same file has to cancel the first, and
 	// bumping the render token would cancel the whole page pipeline.
@@ -1287,6 +1289,8 @@ export class PdfAnnotateView extends FileView {
 		this.closeNoteEditor();
 		this.navPanel = null;
 		this.navOutline = null;
+		this.focusedBookmark = null;
+		this.refocusBookmark = null;
 		if (this.writeDebounceHandle !== null) {
 			window.clearTimeout(this.writeDebounceHandle);
 			this.writeDebounceHandle = null;
@@ -3500,6 +3504,10 @@ export class PdfAnnotateView extends FileView {
 		const wanted = this.refocusBookmark;
 		const host = this.navOutline;
 		if (!wanted || !host || this.navPanel?.hidden !== false) return;
+		if (wanted.file !== this.currentFile) {
+			this.refocusBookmark = null;
+			return;
+		}
 		for (const row of Array.from(host.querySelectorAll<HTMLElement>('.inkling-nav-entry'))) {
 			if (row.dataset.page !== String(wanted.pageNumber)) continue;
 			if (row.querySelector('.inkling-nav-entry-title')?.textContent !== wanted.title) continue;
@@ -3533,7 +3541,7 @@ export class PdfAnnotateView extends FileView {
 	// One entry moved, with the focus following it so a run of keystrokes
 	// carries an entry as far as it is meant to go.
 	private rearrangeBookmark(entry: { path: number[]; title: string; pageNumber: number }, how: BookmarkRearrange): void {
-		this.refocusBookmark = { title: entry.title, pageNumber: entry.pageNumber };
+		this.refocusBookmark = { title: entry.title, pageNumber: entry.pageNumber, file: this.currentFile };
 		const common = { path: entry.path, expected: entry.title };
 		this.changeBookmark(how.kind === 'move' ? { kind: 'move', ...common, by: how.by } : { kind: how.kind, ...common });
 	}
