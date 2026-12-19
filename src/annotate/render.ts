@@ -471,7 +471,6 @@ function drawSelectionRings(ctx: CanvasRenderingContext2D, selected: Annotation[
 // above. While a picture is being cropped the same bar holds done and cancel.
 
 export type SelectionButton = 'copy' | 'lock' | 'crop' | 'delete';
-export type PictureButton = SelectionButton;
 export type CropButton = 'apply' | 'cancel';
 
 const PICTURE_BUTTONS: readonly SelectionButton[] = ['copy', 'lock', 'crop', 'delete'];
@@ -521,10 +520,6 @@ function barButtonAt<T extends string>(box: Rect, chrome: number, point: Point, 
 
 export function pictureButtonCentres(box: Rect, chrome: number): Record<SelectionButton, Point> {
 	return barCentres(box, chrome, PICTURE_BUTTONS);
-}
-
-export function pictureButtonAt(box: Rect, chrome: number, point: Point): SelectionButton | null {
-	return barButtonAt(box, chrome, point, PICTURE_BUTTONS);
 }
 
 // The same for any selection, by what it holds — see selectionButtons.

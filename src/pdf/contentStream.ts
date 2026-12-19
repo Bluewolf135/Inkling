@@ -1,8 +1,11 @@
 import { PathSegment } from '../annotate/stroke';
 import { Point } from '../annotate/types';
 
-// Standard Bezier approximation constant for a quarter-circle arc.
-const CIRCLE_KAPPA = 0.5522847498307936;
+// Standard Bezier approximation constant for a quarter-circle arc. Shared
+// with templates.ts, which draws the same arcs for a dot grid: the two held
+// it at different precisions, which is one definition too many for a number
+// that has only one correct value.
+export const CIRCLE_KAPPA = 0.5522847498307936;
 
 function n(value: number): string {
 	return value.toFixed(2);
@@ -46,18 +49,6 @@ export function pathOps(segments: PathSegment[]): string {
 		}
 		at = segment.to;
 	}
-	return parts.join('\n');
-}
-
-// A closed ring, for filling — the shape a pressure-varying stroke takes,
-// since no PDF stroking operator can change a line's width along its
-// length.
-export function polygonOps(points: Point[]): string {
-	const [first, ...rest] = points;
-	if (!first || rest.length < 2) return '';
-	const parts = [`${n(first.x)} ${n(first.y)} m`];
-	for (const point of rest) parts.push(`${n(point.x)} ${n(point.y)} l`);
-	parts.push('h');
 	return parts.join('\n');
 }
 

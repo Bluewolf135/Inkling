@@ -1,5 +1,6 @@
 import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFOperator, PDFOperatorNames, PDFPage, PageSizes, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
 import { INFINITE_BASE_HEIGHT, INFINITE_BASE_WIDTH, INFINITE_CANVAS_KEYWORD, MAX_COORDINATE, type PdfBox } from './pdf/infiniteCanvas';
+import { CIRCLE_KAPPA } from './pdf/contentStream';
 
 export type TemplateStyle = 'blank' | 'lined' | 'dot-grid';
 
@@ -10,8 +11,6 @@ export const TEMPLATE_STYLE_LABELS: Record<TemplateStyle, string> = {
 	lined: 'Lined',
 	'dot-grid': 'Dot grid',
 };
-
-export const PAGE_SIZE = PageSizes.Letter;
 
 // The paper size for new notes and for pages added to them. A setting
 // rather than a constant since Track D — the original plan flagged Letter
@@ -143,8 +142,6 @@ const BACKGROUND_PATTERN = 'InklingBackground';
 // Lines tile in long strips, so that a renderer which leaves a hairline
 // where tiles meet leaves as few of them as possible.
 const LINE_TILE_WIDTH = 288;
-// The four-Bézier circle approximation's control distance.
-const CIRCLE_KAPPA = 0.5522847498;
 
 function num(value: number): string {
 	return Number(value.toFixed(4)).toString();
