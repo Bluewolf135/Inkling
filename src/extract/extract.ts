@@ -5,6 +5,7 @@ import { getDocument, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dis
 // this module — the whole of PDF reading — impossible to test in Node.
 import { ALL_PRESET_COLORS } from '../annotate/types';
 import { ID_PREFIX, INKLING_EXTRAS, QUOTE_KEY } from '../pdf/annotationFormat';
+import { pdfSource } from '../pdf/pdfSource';
 import { groupIntoLines, quoteBetween, type PositionedBox } from '../pdf/textLines';
 import type { ExtractedAnnotation } from './extractFormat';
 
@@ -235,7 +236,7 @@ async function fillMissingQuotes(bytes: ArrayBuffer, byPage: Map<number, Pending
 
 	let pdf: PDFDocumentProxy | null = null;
 	try {
-		pdf = await getDocument({ data: bytes, isEvalSupported: false }).promise;
+		pdf = await getDocument(pdfSource(bytes)).promise;
 		for (const pageNumber of pages) {
 			if (pageNumber > pdf.numPages) continue;
 			const lines = await pageLines(await pdf.getPage(pageNumber));

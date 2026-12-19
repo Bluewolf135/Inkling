@@ -18,6 +18,10 @@ export type { PageSizeName };
 export type SaveCadence = 'auto' | 'frequent';
 export type ShapeRecognition = 'off' | 'hold';
 export type DarkInversion = 'off' | 'on' | 'follow-theme';
+// How a PDF's embedded fonts are drawn. 'auto' is glyph outlines on mobile
+// and web fonts on a desktop; see src/pdf/pdfSource.ts for why.
+export type PdfFontRendering = 'auto' | 'webfonts' | 'glyphs';
+export const PDF_FONT_RENDERINGS: readonly PdfFontRendering[] = ['auto', 'webfonts', 'glyphs'];
 // What holding the side button of a stylus does while it draws: a
 // temporary eraser, highlighter or lasso, for that stroke, or nothing.
 export type PenButtonAction = 'eraser' | 'highlighter' | 'select' | 'none';
@@ -32,6 +36,14 @@ export interface InklingSettings {
 	saveCadence: SaveCadence;
 	shapeRecognition: ShapeRecognition;
 	darkInversion: DarkInversion;
+	// Whether pages are drawn with the fonts the PDF embeds installed as
+	// web fonts, or with each glyph drawn as paths from that same data.
+	//
+	// The one default here that does not reproduce what shipped before it:
+	// on mobile this now draws glyph outlines, because the web-font path is
+	// broken there for some documents — a WebView that rejects a converted
+	// font drops glyphs from the page entirely.
+	pdfFontRendering: PdfFontRendering;
 	toolbarStartsCollapsed: boolean;
 	penButton: PenButtonAction;
 	// Whether an ink block offers a caption to write.
@@ -70,6 +82,7 @@ export function defaultSettings(): InklingSettings {
 		// not something a dark theme should decide on the reader's behalf. The
 		// toolbar's contrast button flips it for the session either way.
 		darkInversion: 'off',
+		pdfFontRendering: 'auto',
 		toolbarStartsCollapsed: false,
 		// The eraser, as on Samsung's own S Pen: hold the button, rub out,
 		// let go and write on.
@@ -134,6 +147,7 @@ export function normalizeSettings(raw: unknown): InklingSettings {
 		saveCadence: pick(source.saveCadence, ['auto', 'frequent'] as const, defaults.saveCadence),
 		shapeRecognition: pick(source.shapeRecognition, ['off', 'hold'] as const, defaults.shapeRecognition),
 		darkInversion: pick(source.darkInversion, ['off', 'on', 'follow-theme'] as const, defaults.darkInversion),
+		pdfFontRendering: pick(source.pdfFontRendering, PDF_FONT_RENDERINGS, defaults.pdfFontRendering),
 		toolbarStartsCollapsed: bool(source.toolbarStartsCollapsed, defaults.toolbarStartsCollapsed),
 		penButton: pick(source.penButton, PEN_BUTTON_ACTIONS, defaults.penButton),
 		blockCaptions: bool(source.blockCaptions, defaults.blockCaptions),
