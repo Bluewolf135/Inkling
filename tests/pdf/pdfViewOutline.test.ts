@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { BookmarkChange } from '../../src/pdf/outline';
 import type { BookmarkRearrange } from '../../src/pdfView';
 import { openPdfView } from '../harness/pdfView';
+import { installSurfaceStubs } from '../harness/surface';
 
 // What the palette's "Move bookmark up/down", "Indent" and "Outdent" act on:
 // the outline entry the panel has focus on. The panel itself needs a loaded
@@ -10,6 +11,8 @@ import { openPdfView } from '../harness/pdfView';
 // a focused row and the change that reaches the file.
 
 interface Innards {
+	currentPageNumber: number;
+	markCurrentChapter(): void;
 	focusedBookmark: { path: number[]; title: string; pageNumber: number } | null;
 	refocusBookmark: { title: string; pageNumber: number; file: unknown } | null;
 	navPanel: { hidden: boolean } | null;
@@ -95,5 +98,50 @@ describe('rearranging the focused bookmark', () => {
 		panel.innards.currentFile = { path: 'Notes/Another.pdf' };
 		panel.innards.applyBookmarkFocus();
 		expect(panel.innards.refocusBookmark).toBeNull();
+	});
+});
+
+// Which outline entry is marked as the one being read. The list used to be
+// in page order always, so the last row at or before the page was the right
+// one; rearranging an outline breaks that, and the mark has to go by page.
+describe('marking the chapter being read', () => {
+	function panelShowing(pages: number[], readingPage: number): string | null {
+		// addClass and removeClass are the app's own additions to Element, not
+		// standard DOM, so jsdom has to be given them.
+		installSurfaceStubs();
+		const { view } = openPdfView();
+		const innards = view as unknown as Innards;
+		const host = document.createElement('div');
+		for (const page of pages) {
+			const row = host.appendChild(document.createElement('button'));
+			row.className = 'inkling-nav-entry';
+			row.dataset.page = String(page);
+		}
+		innards.navOutline = host;
+		innards.navPanel = { hidden: false };
+		innards.currentPageNumber = readingPage;
+		innards.markCurrentChapter();
+		return host.querySelector<HTMLElement>('.is-current')?.dataset.page ?? null;
+	}
+
+	it('marks the last entry at or before the page, in a page-ordered outline', () => {
+		expect(panelShowing([1, 20, 30], 35)).toBe('30');
+		expect(panelShowing([1, 20, 30], 25)).toBe('20');
+	});
+
+	// What rearranging an outline makes possible: chapter three moved to the
+	// top. Reading page 35 is still reading chapter three, wherever its entry
+	// now sits in the list.
+	it('marks by page, not by position, in a rearranged outline', () => {
+		expect(panelShowing([30, 1, 20], 35)).toBe('30');
+		expect(panelShowing([30, 1, 20], 25)).toBe('20');
+	});
+
+	it('prefers the last of several entries on the page being read', () => {
+		expect(panelShowing([1, 10, 10], 10)).toBe('10');
+	});
+
+	it('marks nothing when every entry is further on', () => {
+		expect(panelShowing([5, 9], 2)).toBeNull();
 	});
 });

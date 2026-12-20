@@ -3406,9 +3406,22 @@ export class PdfAnnotateView extends FileView {
 		const outline = this.navOutline;
 		if (!outline || this.navPanel?.hidden) return;
 		let current: HTMLElement | null = null;
+		// The nearest entry at or before the page being read, chosen by its
+		// page rather than by how far down the list it sits. Those were the
+		// same thing while an outline could only ever be in page order; now
+		// that one can be rearranged, taking the last qualifying row would
+		// mark whichever chapter had been moved furthest down. Entries that
+		// name no page read as NaN and fail both tests, so they are skipped.
+		let nearest = 0;
 		for (const entry of Array.from(outline.querySelectorAll<HTMLElement>('.inkling-nav-entry'))) {
 			entry.removeClass('is-current');
-			if (Number(entry.dataset.page) <= this.currentPageNumber) current = entry;
+			const page = Number(entry.dataset.page);
+			// `>=`, so among several entries on the page being read the last
+			// of them still wins — the most specific section on that page.
+			if (page <= this.currentPageNumber && page >= nearest) {
+				nearest = page;
+				current = entry;
+			}
 		}
 		current?.addClass('is-current');
 	}
