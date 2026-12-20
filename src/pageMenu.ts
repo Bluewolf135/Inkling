@@ -8,6 +8,7 @@ import { followPageLinks, pageMapOfDeletion, pageMapOfPlan } from './pageLinks';
 import { writeBinarySafely } from './vaultWrite';
 import { annotateViewsOf, refreshCoreReaders, type RebuiltFile } from './coreViews';
 import { verifyRebuilt } from './pdf/verifyRebuilt';
+import { pdfSource } from './pdf/pdfSource';
 import { backUp, type BackupReason } from './backups';
 
 // A menu on the page thumbnails of Obsidian's own PDF reader — a long press
@@ -165,7 +166,7 @@ const THUMBNAIL_WIDTH = 96;
 
 // Small pictures of a PDF's pages, from the file as it is on disk.
 async function pageSourceOf(app: App, file: TFile): Promise<PageSource> {
-	const pdf = await getDocument({ data: await app.vault.readBinary(file), isEvalSupported: false }).promise;
+	const pdf = await getDocument(pdfSource(await app.vault.readBinary(file))).promise;
 	return {
 		numPages: pdf.numPages,
 		draw: async (pageNumber, canvas) => {
@@ -275,7 +276,7 @@ export async function exportPages(app: App, file: TFile, plan: readonly PlannedP
 			new Notice(`Inkling: saved ${path}.`);
 			return true;
 		}
-		const pdf = await getDocument({ data: bytes, isEvalSupported: false }).promise;
+		const pdf = await getDocument(pdfSource(bytes)).promise;
 		try {
 			let last = '';
 			for (const { page: number, turn = 0 } of plan) {

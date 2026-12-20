@@ -108,6 +108,17 @@ export class InklingSettingTab extends PluginSettingTab {
 						},
 					},
 					{
+						name: 'Font rendering',
+						desc: 'How a PDF’s own fonts are drawn. Automatic traces each glyph on mobile, where some devices reject the fonts a PDF embeds and drop letters or commas from the page — Arabic and other complex scripts most of all — and uses the faster web fonts on a desktop. Reopen a PDF after changing this.',
+						aliases: ['arabic', 'glyphs', 'missing letters', 'disableFontFace'],
+						control: {
+							type: 'dropdown',
+							key: 'pdfFontRendering',
+							defaultValue: defaults.pdfFontRendering,
+							options: { auto: 'Automatic', webfonts: 'Web fonts (faster)', glyphs: 'Trace glyphs (most faithful)' },
+						},
+					},
+					{
 						name: 'Saving',
 						desc: 'Automatic saves large textbooks less often. Frequent saves every ten seconds whatever the size.',
 						control: { type: 'dropdown', key: 'saveCadence', defaultValue: defaults.saveCadence, options: { auto: 'Automatic', frequent: 'Frequent' } },

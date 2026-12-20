@@ -896,10 +896,7 @@
 	gap: var(--size-4-2);
 	width: 100%;
 	height: auto;
-	/* Indented by how deep the entry sat in the outline tree, so a
-	   flattened list still reads as the hierarchy it came from. */
 	padding: var(--size-4-1) var(--size-4-2);
-	padding-left: calc(var(--size-4-2) + var(--inkling-nav-depth, 0) * var(--size-4-3));
 	border: none;
 	border-radius: var(--radius-s);
 	background: transparent;
@@ -913,6 +910,15 @@
 
 .inkling-nav-entry-title {
 	min-width: 0;
+	/* Indented by how deep the entry sat in the outline tree, so a flattened
+	   list still reads as the hierarchy it came from.
+	   On the title rather than as padding on the row: the row is a <button>,
+	   and the mobile app — which ships its own stylesheet, not the desktop
+	   one — sets button padding with a rule this cannot outrank. That
+	   flattened every outline on a tablet while leaving the desktop right,
+	   so it looked like indenting had failed when only its drawing had.
+	   Nothing else styles a span of ours, so nothing can take this. */
+	margin-inline-start: calc(var(--inkling-nav-depth, 0) * var(--size-4-3));
 	/* An outline entry is a title, and titles run long. One line with an
 	   ellipsis keeps the list scannable. */
 	overflow: hidden;
@@ -1726,7 +1732,7 @@
 	background: var(--background-primary);
 }
 
-.inkling-layout-modal button.inkling-layout-handle:has(> .inkling-layout-grip:only-child) {
+.inkling-layout-modal button.inkling-layout-handle.is-grip-only {
 	min-width: 44px;
 	justify-content: center;
 }
@@ -1773,7 +1779,8 @@
 	line-height: 1.25;
 	overflow: hidden;
 	resize: none;
-	white-space: pre;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .inkling-shape-picker {

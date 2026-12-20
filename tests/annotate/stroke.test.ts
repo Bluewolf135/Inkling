@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MIN_PRESSURE_SCALE, hasPressure, outlinePath, smoothedPath } from '../../src/annotate/stroke';
+import { MIN_PRESSURE_SCALE, hasPressure, smoothedPath, strokeOutline, strokeRing } from '../../src/annotate/stroke';
 import type { Point } from '../../src/annotate/types';
 
 function distance(a: Point, b: Point): number {
@@ -93,21 +93,40 @@ describe('smoothedPath', () => {
 	});
 });
 
-describe('outlinePath', () => {
+// strokeRing is the ring every pressure-varying stroke is filled from, on
+// the canvas and in the PDF alike (see strokeOutline, and annotationSync's
+// use of it). The sharp pen is what these measure with: its ring is exactly
+// two points per sample, where the round pen rounds the ends off with cap
+// arcs and so has more. Both pens take their width the same way.
+describe('strokeRing', () => {
 	const straight: Point[] = [
 		{ x: 0, y: 0 },
 		{ x: 50, y: 0 },
 		{ x: 100, y: 0 },
 	];
 
-	it('returns a closed ring with two points per sample', () => {
-		const ring = outlinePath(straight, 10);
-		expect(ring).toHaveLength(2 * straight.length + 1);
-		expect(ring[ring.length - 1]).toEqual(ring[0]);
+	const sharp = (points: Point[], width = 10): Point[] => strokeRing({ tool: 'pen', brush: 'sharp', points, width });
+	const round = (points: Point[], width = 10): Point[] => strokeRing({ tool: 'pen', brush: 'pen', points, width });
+
+	it('runs down one side of the stroke and back up the other', () => {
+		expect(sharp(straight)).toHaveLength(2 * straight.length);
+	});
+
+	// The ring is a list of points; what closes it is the path built from it,
+	// which is what actually reaches a canvas or a PDF.
+	it('is closed by the path built from it', () => {
+		const path = strokeOutline({ tool: 'pen', brush: 'sharp', points: straight.map((point) => ({ ...point, p: 1 })), width: 10 });
+		const ring = sharp(straight.map((point) => ({ ...point, p: 1 })));
+		expect(path[0]).toEqual({ kind: 'move', to: ring[0] });
+		expect(path[path.length - 1]).toEqual({ kind: 'line', to: ring[0] });
+	});
+
+	it('rounds the ends off for the round pen, but not the sharp one', () => {
+		expect(round(straight).length).toBeGreaterThan(sharp(straight).length);
 	});
 
 	it('is exactly the base width where pressure is full', () => {
-		const ring = outlinePath(straight.map((point) => ({ ...point, p: 1 })), 10);
+		const ring = sharp(straight.map((point) => ({ ...point, p: 1 })));
 		expect(outlineWidthAt(ring, straight.length, 1)).toBeCloseTo(10, 6);
 	});
 
@@ -115,19 +134,16 @@ describe('outlinePath', () => {
 		// A light touch has to thin the line, not break it — an outline of
 		// zero width is an invisible stroke, which reads as ink that failed
 		// to record.
-		const ring = outlinePath(straight.map((point) => ({ ...point, p: 0 })), 10);
+		const ring = sharp(straight.map((point) => ({ ...point, p: 0 })));
 		expect(outlineWidthAt(ring, straight.length, 1)).toBeCloseTo(10 * MIN_PRESSURE_SCALE, 6);
 	});
 
 	it('varies along the stroke as the pressure does', () => {
-		const ring = outlinePath(
-			[
-				{ x: 0, y: 0, p: 1 },
-				{ x: 50, y: 0, p: 0.5 },
-				{ x: 100, y: 0, p: 0 },
-			],
-			10,
-		);
+		const ring = sharp([
+			{ x: 0, y: 0, p: 1 },
+			{ x: 50, y: 0, p: 0.5 },
+			{ x: 100, y: 0, p: 0 },
+		]);
 		const widths = [0, 1, 2].map((index) => outlineWidthAt(ring, 3, index));
 		expect(widths[0]).toBeGreaterThan(widths[1] ?? 0);
 		expect(widths[1]).toBeGreaterThan(widths[2] ?? 0);
@@ -136,23 +152,23 @@ describe('outlinePath', () => {
 	it('treats a point with no pressure as full pressure', () => {
 		// So a stroke that only sometimes reported pressure does not develop
 		// a hairline gap wherever the report was missing.
-		const ring = outlinePath(straight, 10);
+		const ring = sharp(straight);
 		expect(outlineWidthAt(ring, straight.length, 1)).toBeCloseTo(10, 6);
 	});
 
 	it('offsets perpendicular to the stroke', () => {
-		const ring = outlinePath(straight.map((point) => ({ ...point, p: 1 })), 10);
+		const ring = sharp(straight.map((point) => ({ ...point, p: 1 })));
 		// A horizontal stroke's edges sit directly above and below it.
 		expect(ring[1]?.x).toBeCloseTo(50, 6);
 		expect(Math.abs(ring[1]?.y ?? 0)).toBeCloseTo(5, 6);
 	});
 
 	it('has nothing to draw for a stroke with no length', () => {
-		expect(outlinePath([], 10)).toEqual([]);
-		expect(outlinePath([{ x: 1, y: 1 }], 10)).toEqual([]);
+		expect(sharp([])).toEqual([]);
+		expect(sharp([{ x: 1, y: 1 }])).toEqual([]);
 		// Two samples at the same place have no direction to be
 		// perpendicular to, and dividing by that would put NaN in the file.
-		expect(outlinePath([{ x: 1, y: 1 }, { x: 1, y: 1 }], 10)).toEqual([]);
+		expect(sharp([{ x: 1, y: 1 }, { x: 1, y: 1 }])).toEqual([]);
 	});
 
 	it('never emits a non-finite coordinate', () => {
@@ -163,7 +179,7 @@ describe('outlinePath', () => {
 			{ x: 10, y: 0, p: 0.1 },
 			{ x: 10, y: 12, p: 0.5 },
 		];
-		for (const point of outlinePath(jittery, 6)) {
+		for (const point of [...sharp(jittery, 6), ...round(jittery, 6)]) {
 			expect(Number.isFinite(point.x)).toBe(true);
 			expect(Number.isFinite(point.y)).toBe(true);
 		}

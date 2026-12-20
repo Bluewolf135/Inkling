@@ -2,7 +2,7 @@ import { PDFDocument, PDFName } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
 	compareProfiles,
-	formatMediaBox,
+	formatBox,
 	normalizeRotation,
 	profileFromPdfLib,
 	riskyFeatures,
@@ -65,9 +65,9 @@ describe('normalizeRotation', () => {
 });
 
 describe('compareProfiles', () => {
-	const profile = (pageCount: number, mediaBox: string, rotation = 0): StructureProfile => ({
+	const profile = (pageCount: number, shownBox: string, rotation = 0): StructureProfile => ({
 		pageCount,
-		sampledPages: [{ index: 0, page: { mediaBox, rotation } }],
+		sampledPages: [{ index: 0, page: { shownBox, rotation } }],
 	});
 
 	it('accepts two parsers that agree', () => {
@@ -95,7 +95,7 @@ describe('compareProfiles', () => {
 		// own annotations stripped, so on any already-annotated file the two
 		// sides differ by design. A book opening read-only for that reason
 		// would be a false positive worse than the check is worth.
-		expect(Object.keys(profile(1, '0.00,0.00,10.00,10.00').sampledPages[0]?.page ?? {})).toEqual(['mediaBox', 'rotation']);
+		expect(Object.keys(profile(1, '0.00,0.00,10.00,10.00').sampledPages[0]?.page ?? {})).toEqual(['shownBox', 'rotation']);
 	});
 });
 
@@ -106,8 +106,8 @@ describe('profileFromPdfLib', () => {
 		doc.addPage([595, 842]);
 		const profile = profileFromPdfLib(doc);
 		expect(profile.pageCount).toBe(2);
-		expect(profile.sampledPages[0]?.page.mediaBox).toBe(formatMediaBox(0, 0, 612, 792));
-		expect(profile.sampledPages[1]?.page.mediaBox).toBe(formatMediaBox(0, 0, 595, 842));
+		expect(profile.sampledPages[0]?.page.shownBox).toBe(formatBox(0, 0, 612, 792));
+		expect(profile.sampledPages[1]?.page.shownBox).toBe(formatBox(0, 0, 595, 842));
 		expect(profile.sampledPages[0]?.page.rotation).toBe(0);
 	});
 
@@ -156,5 +156,51 @@ describe('riskyFeatures', () => {
 		signedViaPerms.addPage([612, 792]);
 		signedViaPerms.catalog.set(PDFName.of('Perms'), signedViaPerms.context.obj({ DocMDP: {} }));
 		expect(riskyFeatures(signedViaPerms)).toContain('a digital signature');
+	});
+});
+
+// A book imposed as double-page spreads: each sheet is the full spread and a
+// crop box picks out the one page a reader shows. Black Hat Python is one,
+// and opening it read-only meant it could not be annotated at all.
+describe('a page with a crop box', () => {
+	async function spread(): Promise<PDFDocument> {
+		const doc = await PDFDocument.create();
+		// A 1045.92pt sheet holding two 503.976pt pages, cropped to the right
+		// half the way a cover page is.
+		const page = doc.addPage([1045.92, 666]);
+		page.setCropBox(541.944, 0, 503.976, 666);
+		return doc;
+	}
+
+	it('profiles the page a reader shows, not the whole sheet', async () => {
+		const profile = profileFromPdfLib(await spread());
+		expect(profile.sampledPages[0]?.page.shownBox).toBe(formatBox(541.944, 0, 503.976, 666));
+	});
+
+	// What pdf.js reports as page.view for that same page. The two sides have
+	// to agree, or the document opens read-only for no reason.
+	it('agrees with what the other parser reports for it', async () => {
+		const fromLib = profileFromPdfLib(await spread());
+		const fromJs = {
+			pageCount: 1,
+			sampledPages: [{ index: 0, page: { shownBox: formatBox(541.944, 0, 503.976, 666), rotation: 0 } }],
+		};
+		expect(compareProfiles(fromLib, fromJs)).toBeNull();
+	});
+
+	it('falls back to the sheet when the crop box misses it', async () => {
+		const doc = await PDFDocument.create();
+		const page = doc.addPage([600, 800]);
+		page.setCropBox(900, 900, 100, 100);
+		const profile = profileFromPdfLib(doc);
+		expect(profile.sampledPages[0]?.page.shownBox).toBe(formatBox(0, 0, 600, 800));
+	});
+
+	it('clips a crop box that runs past the sheet', async () => {
+		const doc = await PDFDocument.create();
+		const page = doc.addPage([600, 800]);
+		page.setCropBox(100, 100, 900, 900);
+		const profile = profileFromPdfLib(doc);
+		expect(profile.sampledPages[0]?.page.shownBox).toBe(formatBox(100, 100, 500, 700));
 	});
 });

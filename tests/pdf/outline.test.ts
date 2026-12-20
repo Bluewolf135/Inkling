@@ -2,6 +2,7 @@ import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { getDocument } from 'pdfjs-dist';
 import { changeBookmarks, type BookmarkChange } from '../../src/pdf/outline';
+import { MAX_OUTLINE_DEPTH } from '../../src/pdf/navigation';
 import { applyPagePlan } from '../../src/pdf/pages';
 
 async function blank(pages: number): Promise<Uint8Array> {
@@ -32,6 +33,18 @@ async function outline(bytes: Uint8Array): Promise<Node[]> {
 
 const leaf = (title: string, items: Node[] = []): Node => ({ title, items });
 const add = (title: string, pageNumber: number, inside: number[] | null = null): BookmarkChange => ({ kind: 'add', title, pageNumber, inside });
+
+// A small outline to reorder: three chapters, the second with two sections
+// under it.
+async function chapters(): Promise<Uint8Array> {
+	let bytes = await blank(6);
+	bytes = await change(bytes, add('One', 1));
+	bytes = await change(bytes, add('Two', 2));
+	bytes = await change(bytes, add('Three', 3));
+	bytes = await change(bytes, add('Two.a', 2, [1]));
+	bytes = await change(bytes, add('Two.b', 2, [1]));
+	return bytes;
+}
 
 describe('bookmarks', () => {
 	it('adds them in page order, whatever order they are added in', async () => {
@@ -91,5 +104,101 @@ describe('bookmarks', () => {
 		const first = out.context.lookup(outRoot.get(PDFName.of('First')), PDFDict);
 		expect(first.get(PDFName.of('Count'))?.toString()).toBe('-1');
 		expect(outRoot.get(PDFName.of('Count'))?.toString()).toBe('2');
+	});
+});
+
+describe('reordering bookmarks', () => {
+	it('moves one up past the sibling above it', async () => {
+		const bytes = await change(await chapters(), { kind: 'move', path: [2], expected: 'Three', by: -1 });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Three'), leaf('Two', [leaf('Two.a'), leaf('Two.b')])]);
+	});
+
+	it('moves one down past the sibling below it', async () => {
+		const bytes = await change(await chapters(), { kind: 'move', path: [0], expected: 'One', by: 1 });
+		expect(await outline(bytes)).toEqual([leaf('Two', [leaf('Two.a'), leaf('Two.b')]), leaf('One'), leaf('Three')]);
+	});
+
+	// A chapter is moved with its sections, not out from under them.
+	it('takes what is under an entry with it', async () => {
+		const bytes = await change(await chapters(), { kind: 'move', path: [1], expected: 'Two', by: 1 });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Three'), leaf('Two', [leaf('Two.a'), leaf('Two.b')])]);
+	});
+
+	it('reorders within a level, leaving the rest of the tree alone', async () => {
+		const bytes = await change(await chapters(), { kind: 'move', path: [1, 0], expected: 'Two.a', by: 1 });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Two', [leaf('Two.b'), leaf('Two.a')]), leaf('Three')]);
+	});
+
+	it('refuses to move the first one up, or the last one down', async () => {
+		const bytes = await chapters();
+		const up = await changeBookmarks(bytes, { kind: 'move', path: [0], expected: 'One', by: -1 });
+		const down = await changeBookmarks(bytes, { kind: 'move', path: [2], expected: 'Three', by: 1 });
+		expect(up.kind).toBe('refused');
+		expect(down.kind).toBe('refused');
+	});
+
+	it('will not move an entry that is no longer the one on the list', async () => {
+		const result = await changeBookmarks(await chapters(), { kind: 'move', path: [0], expected: 'Stale', by: 1 });
+		expect(result.kind).toBe('refused');
+	});
+});
+
+describe('the hierarchy of bookmarks', () => {
+	it('indents one under the sibling above it, at the end of its children', async () => {
+		const bytes = await change(await chapters(), { kind: 'indent', path: [2], expected: 'Three' });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Two', [leaf('Two.a'), leaf('Two.b'), leaf('Three')])]);
+	});
+
+	it('indents one that becomes the first child of a leaf', async () => {
+		const bytes = await change(await chapters(), { kind: 'indent', path: [1], expected: 'Two' });
+		expect(await outline(bytes)).toEqual([leaf('One', [leaf('Two', [leaf('Two.a'), leaf('Two.b')])]), leaf('Three')]);
+	});
+
+	it('refuses to indent the first of its level, having nothing to go under', async () => {
+		const result = await changeBookmarks(await chapters(), { kind: 'indent', path: [0], expected: 'One' });
+		expect(result.kind).toBe('refused');
+	});
+
+	it('outdents one to sit after what it was under', async () => {
+		const bytes = await change(await chapters(), { kind: 'outdent', path: [1, 0], expected: 'Two.a' });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Two', [leaf('Two.b')]), leaf('Two.a'), leaf('Three')]);
+	});
+
+	// The last one out leaves its parent a leaf, with no empty /First left
+	// behind to make a reader show a twisty that opens on nothing.
+	it('leaves a parent childless when its last child is outdented', async () => {
+		let bytes = await change(await chapters(), { kind: 'outdent', path: [1, 0], expected: 'Two.a' });
+		bytes = await change(bytes, { kind: 'outdent', path: [1, 0], expected: 'Two.b' });
+		expect(await outline(bytes)).toEqual([leaf('One'), leaf('Two'), leaf('Two.b'), leaf('Two.a'), leaf('Three')]);
+	});
+
+	it('refuses to outdent one already at the top level', async () => {
+		const result = await changeBookmarks(await chapters(), { kind: 'outdent', path: [0], expected: 'One' });
+		expect(result.kind).toBe('refused');
+	});
+
+	// Indented past the depth the panel walks, an entry would simply vanish
+	// from the list it was being rearranged in.
+	it('refuses to indent deeper than the outline is read', async () => {
+		let bytes = await blank(2);
+		bytes = await change(bytes, add('d0', 1));
+		const path: number[] = [0];
+		for (let depth = 1; depth <= MAX_OUTLINE_DEPTH; depth++) {
+			bytes = await change(bytes, add(`d${depth}`, 1, [...path]));
+			path.push(0);
+		}
+		// The deepest entry sits at the limit; a sibling beside it cannot be
+		// pushed under it.
+		bytes = await change(bytes, add('beside', 1, path.slice(0, -1)));
+		const result = await changeBookmarks(bytes, { kind: 'indent', path: [...path.slice(0, -1), 1], expected: 'beside' });
+		expect(result.kind).toBe('refused');
+	});
+
+	it('keeps the counts a reader folds by in step', async () => {
+		const bytes = await change(await chapters(), { kind: 'indent', path: [2], expected: 'Three' });
+		const doc = await PDFDocument.load(bytes);
+		const root = doc.context.lookup(doc.catalog.get(PDFName.of('Outlines')), PDFDict);
+		// One, Two, and Two's three children.
+		expect(root.get(PDFName.of('Count'))?.toString()).toBe('5');
 	});
 });

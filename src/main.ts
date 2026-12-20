@@ -1,13 +1,13 @@
 import annotationWriterWorkerSource from 'inline-worker:annotation-writer';
 import pdfWorkerSource from 'inline-worker:pdf';
-import { FileView, ItemView, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
+import { FileView, ItemView, MarkdownView, Notice, Platform, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
 import { GlobalWorkerOptions } from 'pdfjs-dist';
 import { ToolState } from './annotate';
 import { normalizeToolbarLayout } from './annotate/toolbarLayout';
 import { collectAnnotations } from './extract/extract';
 import { extractionNotePath, mergeIntoNote, renderExtraction } from './extract/extractFormat';
 import { compactInkBlocks } from './markdown/compactInkBlocks';
-import { registerInkBlock } from './markdown/inkBlock';
+import { registerInkBlock, saveInkBlocksNow } from './markdown/inkBlock';
 import { inkFilePathFor } from './markdown/inkFilePath';
 import { registerNoteCreation } from './noteCreation';
 import { attachThumbnailDrag, attachThumbnailMenu, openManagePages } from './pageMenu';
@@ -16,7 +16,8 @@ import { readCorePdfPage } from './coreViews';
 import { startStylusCheck } from './stylusCheck';
 import { BackupModal, listBackups } from './backups';
 import { setAnnotationWriterWorkerSourceProvider } from './pdf/annotationWriterClient';
-import { CORE_PDF_VIEW_TYPE, PdfAnnotateView, VIEW_TYPE_PDF } from './pdfView';
+import { glyphPathsWanted, setPdfGlyphPathsProvider } from './pdf/pdfSource';
+import { CORE_PDF_VIEW_TYPE, PdfAnnotateView, VIEW_TYPE_PDF, type BookmarkRearrange } from './pdfView';
 import { defaultSettings, normalizeSettings, type InklingSettings } from './settings';
 import { InklingSettingTab } from './settingsTab';
 
@@ -60,6 +61,11 @@ export default class InklingPlugin extends Plugin {
 	async onload() {
 		this.settings = normalizeSettings(await this.loadData());
 		this.addSettingTab(new InklingSettingTab(this.app, this));
+		// Read on every getDocument() rather than resolved once, so changing
+		// the setting reaches the next PDF opened without a reload. Which
+		// device this is cannot be asked from pdfSource itself: that module
+		// is shared with PDF reading, which stays free of the Obsidian API.
+		setPdfGlyphPathsProvider(() => glyphPathsWanted(this.settings.pdfFontRendering, Platform.isMobile));
 		// Applied here rather than inside ToolState, which has no idea
 		// settings exist — it is shared with surfaces that have no
 		// settings tab behind them.
@@ -70,6 +76,18 @@ export default class InklingPlugin extends Plugin {
 		this.configureAnnotationWriterWorker();
 
 		this.registerView(VIEW_TYPE_PDF, (leaf) => new PdfAnnotateView(leaf, this.toolState, () => this.settings));
+
+		// Sent to the background — another app opened, the screen turned off —
+		// everything waiting to be saved is saved now. Android and iOS end an
+		// app in the background when they need its memory, without a word to
+		// it, and a save that was still waiting for the pen to rest went with it.
+		this.registerDomEvent(activeDocument, 'visibilitychange', () => {
+			if (activeDocument.visibilityState !== 'hidden') return;
+			saveInkBlocksNow();
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_PDF)) {
+				if (leaf.view instanceof PdfAnnotateView) void leaf.view.flushPendingWrites();
+			}
+		});
 		registerNoteCreation(this, () => ({
 			template: this.settings.defaultTemplate,
 			pageSize: this.settings.pageSize,
@@ -184,6 +202,29 @@ export default class InklingPlugin extends Plugin {
 			name: 'Toggle drawing with finger',
 			callback: () => this.toolState.setTouchDrawing(!this.toolState.isTouchDrawing()),
 		});
+
+		// Tidying up a PDF's outline from the keyboard. Each is a command of
+		// its own so it can be given a hotkey; none is bound by default,
+		// since every chord worth having is already somebody's. They act on
+		// the entry the outline panel has focus on — click or tab to one —
+		// and the focus follows it, so a chord can be held down to carry a
+		// chapter as far as it needs to go.
+		const rearrangements: Array<[string, string, BookmarkRearrange]> = [
+			['move-bookmark-up', 'Move bookmark up', { kind: 'move', by: -1 }],
+			['move-bookmark-down', 'Move bookmark down', { kind: 'move', by: 1 }],
+			['indent-bookmark', 'Indent bookmark', { kind: 'indent' }],
+			['outdent-bookmark', 'Outdent bookmark', { kind: 'outdent' }],
+		];
+		for (const [id, name, how] of rearrangements) {
+			this.addCommand({
+				id,
+				name,
+				checkCallback: (checking) => {
+					const view = this.app.workspace.getActiveViewOfType(PdfAnnotateView);
+					return view ? view.rearrangeFocusedBookmark(how, checking) : false;
+				},
+			});
+		}
 
 		this.addCommand({
 			id: 'redo-annotation',

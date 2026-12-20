@@ -1,4 +1,4 @@
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, type PDFPage } from 'pdf-lib';
 
 // Whether `pdf-lib` can be trusted to rewrite a given document at all.
 //
@@ -20,7 +20,8 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
 // the same structure from its own API (see src/pdfView.ts).
 
 export interface PageProfile {
-	mediaBox: string;
+	// What a reader shows of the page — see shownBoxOf.
+	shownBox: string;
 	// Normalised to 0/90/180/270. The two parsers report rotation from
 	// different places in the page tree, and a document can legally state it
 	// as a negative or out-of-range multiple of 90.
@@ -61,7 +62,7 @@ export function samplePageIndices(pageCount: number, limit: number = DEFAULT_SAM
 // comparisons with their own tolerance question. Two decimal places: the
 // two parsers agree to well within that, and a raw float comparison would
 // disagree on the last bit for no reason anyone cares about.
-export function formatMediaBox(x: number, y: number, width: number, height: number): string {
+export function formatBox(x: number, y: number, width: number, height: number): string {
 	return `${x.toFixed(2)},${y.toFixed(2)},${width.toFixed(2)},${height.toFixed(2)}`;
 }
 
@@ -70,15 +71,38 @@ export function normalizeRotation(degrees: number): number {
 	return (((Math.round(degrees / 90) * 90) % 360) + 360) % 360;
 }
 
+// What a reader shows of a page: its crop box, clipped to the media box.
+//
+// This has to be the crop box, because the other half of the comparison is
+// pdf.js's `page.view`, which is exactly that. Reading the media box here
+// instead made the two sides disagree about every page that has a crop box
+// narrower than its sheet — a book imposed as double-page spreads, say,
+// where each 1045pt sheet is cropped to the 504pt page you actually read.
+// Such a book was declared a document the two parsers could not agree
+// about and opened read-only, so it could not be annotated at all: the
+// exact false positive this check is least able to afford.
+function shownBoxOf(page: PDFPage): { x: number; y: number; width: number; height: number } {
+	const media = page.getMediaBox();
+	const crop = page.getCropBox();
+	const left = Math.max(media.x, crop.x);
+	const bottom = Math.max(media.y, crop.y);
+	const right = Math.min(media.x + media.width, crop.x + crop.width);
+	const top = Math.min(media.y + media.height, crop.y + crop.height);
+	// A crop box that misses the sheet is not one a reader honours, and
+	// pdf.js falls back to the media box for it as well.
+	if (!(right > left && top > bottom)) return media;
+	return { x: left, y: bottom, width: right - left, height: top - bottom };
+}
+
 export function profileFromPdfLib(doc: PDFDocument): StructureProfile {
 	const pageCount = doc.getPageCount();
 	const sampledPages: StructureProfile['sampledPages'] = [];
 	for (const index of samplePageIndices(pageCount)) {
 		const page = doc.getPage(index);
-		const box = page.getMediaBox();
+		const box = shownBoxOf(page);
 		sampledPages.push({
 			index,
-			page: { mediaBox: formatMediaBox(box.x, box.y, box.width, box.height), rotation: normalizeRotation(page.getRotation().angle) },
+			page: { shownBox: formatBox(box.x, box.y, box.width, box.height), rotation: normalizeRotation(page.getRotation().angle) },
 		});
 	}
 	return { pageCount, sampledPages };
@@ -111,8 +135,8 @@ export function compareProfiles(pdfLib: StructureProfile, pdfJs: StructureProfil
 		// deterministic, so this only happens if the counts already differ,
 		// which is handled above.
 		if (!other) continue;
-		if (page.mediaBox !== other.mediaBox) {
-			return `the two PDF readers disagree on the size of page ${index + 1} (${page.mediaBox} and ${other.mediaBox})`;
+		if (page.shownBox !== other.shownBox) {
+			return `the two PDF readers disagree on the size of page ${index + 1} (${page.shownBox} and ${other.shownBox})`;
 		}
 		if (page.rotation !== other.rotation) {
 			return `the two PDF readers disagree on the rotation of page ${index + 1} (${page.rotation}° and ${other.rotation}°)`;

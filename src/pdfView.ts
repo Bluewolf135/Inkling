@@ -13,7 +13,7 @@ import { sameInFile } from './pdf/annotationSync';
 import { mergeAnnotations } from './markdown/mergeInkBlocks';
 import { toArrayBuffer } from './binary';
 import { appendBinarySafely, canAppendBinary, writeBinarySafely } from './vaultWrite';
-import { compareProfiles, formatMediaBox, normalizeRotation, samplePageIndices, type StructureProfile } from './pdf/compatibility';
+import { compareProfiles, formatBox, normalizeRotation, samplePageIndices, type StructureProfile } from './pdf/compatibility';
 import { findMatches, flattenOutline, type OutlineEntry } from './pdf/navigation';
 import { changeBookmarks, type BookmarkChange } from './pdf/outline';
 import { BookmarkNameModal, RemoveBookmarkModal } from './bookmarkModals';
@@ -38,6 +38,7 @@ import {
 } from './pdf/infiniteCanvas';
 import { maxWriteIntervalMs } from './pdf/saveCadence';
 import { placeWithin } from './pdf/popoverPlacement';
+import { pdfSource } from './pdf/pdfSource';
 import { defaultSettings, type InklingSettings } from './settings';
 import {
 	applyTemplateStyle,
@@ -51,6 +52,27 @@ import {
 } from './templates';
 import { setPageBackground } from './pdf/pageBackground';
 import { backUp, type BackupReason } from './backups';
+
+// Rearranging one outline entry, without saying which: the commands in
+// main.ts name the action and the view supplies the entry that has focus.
+export type BookmarkRearrange = { kind: 'move'; by: -1 | 1 } | { kind: 'indent' } | { kind: 'outdent' };
+
+// Whether a rearrangement can apply to the entry at `path`, from the path
+// alone. Indenting means becoming a child of the entry above at the same
+// level, so the first of its level has nothing to go under; the same one
+// has nothing to move up past; and an entry already at the top level has
+// nowhere further out to go.
+//
+// Moving down is the one that cannot be answered here: knowing whether an
+// entry is last needs the file, since an entry whose destination does not
+// resolve keeps its place there while being left out of the panel. That one
+// stays offered and is refused by outline.ts if it turns out to be last.
+export function canRearrange(path: readonly number[], how: BookmarkRearrange): boolean {
+	const index = path[path.length - 1] ?? 0;
+	if (how.kind === 'outdent') return path.length > 1;
+	if (how.kind === 'indent') return index > 0;
+	return how.by > 0 || index > 0;
+}
 
 // A page's size as it is seen: its crop box, the part a reader shows, turned
 // the way the page is turned — so a page added after it, upright and
@@ -391,7 +413,7 @@ async function profileFromPdfJs(pdf: PDFDocumentProxy): Promise<StructureProfile
 		const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = page.view;
 		sampledPages.push({
 			index,
-			page: { mediaBox: formatMediaBox(x1, y1, x2 - x1, y2 - y1), rotation: normalizeRotation(page.rotate) },
+			page: { shownBox: formatBox(x1, y1, x2 - x1, y2 - y1), rotation: normalizeRotation(page.rotate) },
 		});
 	}
 	return { pageCount: pdf.numPages, sampledPages };
@@ -556,6 +578,18 @@ export class PdfAnnotateView extends FileView {
 	// outlives the keystroke that started it.
 	private navPanel: HTMLElement | null = null;
 	private navOutline: HTMLElement | null = null;
+	// The outline entry the keyboard is on, so a command can rearrange "this
+	// one" without the panel having a selection of its own. Set as a row
+	// takes focus, which is what clicking or tabbing to one does.
+	private focusedBookmark: { path: number[]; title: string; pageNumber: number } | null = null;
+	// An entry to put the focus back on once the panel has been rebuilt.
+	// Rearranging one rewrites the file and reloads the view, which would
+	// otherwise drop the focus and end a run of keystrokes after the first.
+	// Found by title and page rather than by path: a path is exactly what the
+	// change just altered. Tied to the file it was made in, so a request left
+	// unmet cannot reach across to the next PDF opened here and take the
+	// focus to a row that merely happens to read the same.
+	private refocusBookmark: { title: string; pageNumber: number; file: TFile | null } | null = null;
 	// Supersedes an in-flight document search. Separate from renderToken:
 	// a second search within the same file has to cancel the first, and
 	// bumping the render token would cancel the whole page pipeline.
@@ -706,6 +740,7 @@ export class PdfAnnotateView extends FileView {
 	// the file from disk, so without this the last minute of highlighting
 	// is simply missing from the note it produces.
 	async flushPendingWrites(): Promise<void> {
+		this.controller.commitTextInput();
 		await this.flushAnnotationsIfDirty(this.currentFile);
 	}
 
@@ -912,6 +947,7 @@ export class PdfAnnotateView extends FileView {
 		// that gap so a still-debouncing edit can never be silently lost —
 		// this is what "erase/edit works, then reverts on reopen" traced
 		// back to.
+		this.controller.commitTextInput();
 		await this.flushAnnotationsIfDirty(this.currentFile);
 		// A save that found the file changed by another device leaves its ink
 		// dirty for that change to be taken in first. Taken in now, and the
@@ -1044,7 +1080,7 @@ export class PdfAnnotateView extends FileView {
 
 		let pdf: PDFDocumentProxy;
 		try {
-			pdf = await withTimeout(getDocument({ data: displayBytes, isEvalSupported: false }).promise, PDF_LOAD_TIMEOUT_MS, 'Inkling: timed out opening this PDF.');
+			pdf = await withTimeout(getDocument(pdfSource(displayBytes)).promise, PDF_LOAD_TIMEOUT_MS, 'Inkling: timed out opening this PDF.');
 		} catch (error) {
 			console.error('Inkling: failed to open this PDF for rendering.', error);
 			new Notice('Inkling: could not open this PDF for annotating — try again, or reopen it in reading view.');
@@ -1177,6 +1213,7 @@ export class PdfAnnotateView extends FileView {
 		// and the teardown below then threw the unsaved ink away.
 		this.unloading = true;
 		try {
+			this.controller.commitTextInput();
 			await this.flushAnnotationsIfDirty(file);
 			if (file && this.dirtyPages.size > 0 && (await this.changedOnDisk(file))) {
 				await this.pullRemote(file, true);
@@ -1269,6 +1306,8 @@ export class PdfAnnotateView extends FileView {
 		this.closeNoteEditor();
 		this.navPanel = null;
 		this.navOutline = null;
+		this.focusedBookmark = null;
+		this.refocusBookmark = null;
 		if (this.writeDebounceHandle !== null) {
 			window.clearTimeout(this.writeDebounceHandle);
 			this.writeDebounceHandle = null;
@@ -1710,6 +1749,12 @@ export class PdfAnnotateView extends FileView {
 			sharper.width = newViewport.width;
 			sharper.height = newViewport.height;
 			await page.render({ canvas: sharper, viewport: newViewport, annotationMode: AnnotationMode.ENABLE }).promise;
+			// Never under a pen that is down. The stroke it is drawing is in
+			// the page's present space, and would be finished in the new one
+			// at the wrong size; so the swap waits for it to lift.
+			while (token === this.renderToken && this.controller.isGestureActive()) {
+				await new Promise((resolve) => window.setTimeout(resolve, GROW_IDLE_POLL_MS));
+			}
 			if (token !== this.renderToken) return;
 			// Recycled out from under this while it rendered (see
 			// releasePage): resizePage below would no-op with no mount to
@@ -1723,11 +1768,9 @@ export class PdfAnnotateView extends FileView {
 
 			// Existing strokes are in the *old* render's canvas-space — round
 			// them through PDF space (invariant regardless of render scale)
-			// into the new one, via the same two helpers used for saving.
-			const reprojected = this.controller
-				.getPageAnnotations(pageNumber)
-				.map((a) => toCanvasSpace(toPdfSpace(a, oldViewport), newViewport));
-			this.controller.resizePage(pageNumber, newViewport.width, newViewport.height, reprojected);
+			// into the new one, via the same two helpers used for saving. The
+			// controller carries its undo history across the same way.
+			this.controller.resizePage(pageNumber, newViewport.width, newViewport.height, (a) => toCanvasSpace(toPdfSpace(a, oldViewport), newViewport));
 
 			this.viewports.set(pageNumber, newViewport);
 			this.renderedScales.set(pageNumber, targetScale);
@@ -2654,7 +2697,7 @@ export class PdfAnnotateView extends FileView {
 	// and nothing visibly reloads. The stroke being drawn finishes first.
 	private async showGrownPage(opened: OpenResult, growth: Growth, token: number): Promise<void> {
 		const pdf = await withTimeout(
-			getDocument({ data: opened.displayBytes, isEvalSupported: false }).promise,
+			getDocument(pdfSource(opened.displayBytes)).promise,
 			PDF_LOAD_TIMEOUT_MS,
 			'Inkling: timed out opening this PDF.',
 		);
@@ -2694,14 +2737,10 @@ export class PdfAnnotateView extends FileView {
 			// Placed by fractions of the old page, which the new one is not.
 			this.removeDetail(1);
 			const reproject = (annotation: Annotation) => toCanvasSpace(toPdfSpace(annotation, oldViewport), viewport);
-			const annotations = this.controller.getPageAnnotations(1).map(reproject);
-			this.history.restore(this.history.snapshot(), (entry) =>
-				entry.pageNumber === 1 ? { ...entry, before: entry.before.map(reproject), after: entry.after.map(reproject) } : entry,
-			);
 
 			sizePlaceholder(placeholder, layoutViewport.width, layoutViewport.height);
 			oldCanvas.replaceWith(canvas);
-			this.controller.resizePage(1, viewport.width, viewport.height, annotations);
+			this.controller.resizePage(1, viewport.width, viewport.height, reproject);
 			this.viewports.set(1, viewport);
 			this.pageCanvases.set(1, canvas);
 			this.renderedScales.set(1, scale);
@@ -2891,6 +2930,16 @@ export class PdfAnnotateView extends FileView {
 		// and between its steps the view's pages, viewports and writer do not
 		// all describe the same file. Asked again once it is done.
 		if (!force && (this.addingPage || this.growing)) {
+			this.remoteHandle ??= window.setTimeout(() => {
+				this.remoteHandle = null;
+				void this.pullRemote(file);
+			}, REMOTE_SETTLE_MS);
+			return false;
+		}
+		// Nor under a pen that is down. A line being written goes on through a
+		// merge, but an erase or a move holds the page as it was and would be
+		// cut short by one; the merge loses nothing by waiting for the pen.
+		if (!force && this.controller.isGestureActive()) {
 			this.remoteHandle ??= window.setTimeout(() => {
 				this.remoteHandle = null;
 				void this.pullRemote(file);
@@ -3263,7 +3312,7 @@ export class PdfAnnotateView extends FileView {
 
 		let picture;
 		try {
-			picture = await preparePicture(blob, this.contentEl.ownerDocument);
+			picture = await preparePicture(blob);
 		} catch (error) {
 			console.error('Inkling: failed to read a picture.', error);
 			new Notice(`Inkling: could not read ${name} as a picture on this device.`);
@@ -3374,9 +3423,22 @@ export class PdfAnnotateView extends FileView {
 		const outline = this.navOutline;
 		if (!outline || this.navPanel?.hidden) return;
 		let current: HTMLElement | null = null;
+		// The nearest entry at or before the page being read, chosen by its
+		// page rather than by how far down the list it sits. Those were the
+		// same thing while an outline could only ever be in page order; now
+		// that one can be rearranged, taking the last qualifying row would
+		// mark whichever chapter had been moved furthest down. Entries that
+		// name no page read as NaN and fail both tests, so they are skipped.
+		let nearest = 0;
 		for (const entry of Array.from(outline.querySelectorAll<HTMLElement>('.inkling-nav-entry'))) {
 			entry.removeClass('is-current');
-			if (Number(entry.dataset.page) <= this.currentPageNumber) current = entry;
+			const page = Number(entry.dataset.page);
+			// `>=`, so among several entries on the page being read the last
+			// of them still wins — the most specific section on that page.
+			if (page <= this.currentPageNumber && page >= nearest) {
+				nearest = page;
+				current = entry;
+			}
 		}
 		current?.addClass('is-current');
 	}
@@ -3409,6 +3471,10 @@ export class PdfAnnotateView extends FileView {
 		const host = this.navOutline;
 		if (!host) return;
 		host.empty();
+		// The rows that focus pointed at are gone. A command firing on the
+		// old path would be refused by the title check in outline.ts, but
+		// there is no reason to let it get that far.
+		this.focusedBookmark = null;
 		const heading = host.createDiv({ cls: 'inkling-nav-heading inkling-nav-outline-heading' });
 		heading.createSpan({ text: 'Outline' });
 		this.bookmarkButton(heading, 'plus', '+', 'Bookmark this page', () => {
@@ -3428,6 +3494,12 @@ export class PdfAnnotateView extends FileView {
 			row.addEventListener('click', () => this.goFromPanel(pageNumber));
 
 			const { title, path } = entry;
+			// What the rearranging commands act on. Focus, not a selection of
+			// the panel's own: tabbing to a row or clicking it is already how
+			// one is singled out, and it is what a screen reader follows.
+			row.addEventListener('focus', () => {
+				this.focusedBookmark = { path: [...path], title, pageNumber };
+			});
 			const hasChildren = (entries[index + 1]?.depth ?? 0) > entry.depth;
 			const actions = line.createDiv({ cls: 'inkling-nav-entry-actions' });
 			this.bookmarkButton(actions, 'plus', '+', 'Add a bookmark for this page under this one', () => {
@@ -3437,6 +3509,13 @@ export class PdfAnnotateView extends FileView {
 			this.bookmarkButton(actions, 'pencil', '✎', 'Rename', () => {
 				this.nameBookmark('Rename bookmark', title, (name) => this.changeBookmark({ kind: 'rename', path, expected: title, title: name }));
 			});
+			// Behind one button rather than four more on the row: on a phone
+			// every action is always shown, and seven of them would not fit
+			// beside a title. The menu also names them, which four more icons
+			// would not.
+			this.bookmarkButton(actions, 'more-horizontal', '⋯', 'Move or indent', (anchor) => {
+				this.rearrangeMenu(anchor, { path, title, pageNumber });
+			});
 			this.bookmarkButton(actions, 'trash-2', '✕', 'Remove', () => {
 				const remove = () => this.changeBookmark({ kind: 'remove', path, expected: title });
 				if (hasChildren) new RemoveBookmarkModal(this.app, title, remove).open();
@@ -3444,15 +3523,87 @@ export class PdfAnnotateView extends FileView {
 			});
 		}
 		this.markCurrentChapter();
+		this.applyBookmarkFocus();
 	}
 
-	private bookmarkButton(host: HTMLElement, icon: string, fallback: string, tooltip: string, run: () => void): void {
+	// The entry a rearrangement moved, focused again now the panel holding it
+	// has been rebuilt. Called from both ends of that rebuild — the panel is
+	// reshown and the outline is reloaded independently of each other — and
+	// does nothing until both have happened.
+	private applyBookmarkFocus(): void {
+		const wanted = this.refocusBookmark;
+		const host = this.navOutline;
+		if (!wanted || !host || this.navPanel?.hidden !== false) return;
+		if (wanted.file !== this.currentFile) {
+			this.refocusBookmark = null;
+			return;
+		}
+		for (const row of Array.from(host.querySelectorAll<HTMLElement>('.inkling-nav-entry'))) {
+			if (row.dataset.page !== String(wanted.pageNumber)) continue;
+			if (row.querySelector('.inkling-nav-entry-title')?.textContent !== wanted.title) continue;
+			this.refocusBookmark = null;
+			row.focus();
+			return;
+		}
+	}
+
+	// Up, down, in or out, for one entry.
+	private rearrangeMenu(anchor: HTMLElement, entry: { path: number[]; title: string; pageNumber: number }): void {
+		const menu = new Menu();
+		const items: Array<[string, string, BookmarkRearrange]> = [
+			['Move up', 'chevron-up', { kind: 'move', by: -1 }],
+			['Move down', 'chevron-down', { kind: 'move', by: 1 }],
+			['Indent', 'chevron-right', { kind: 'indent' }],
+			['Outdent', 'chevron-left', { kind: 'outdent' }],
+		];
+		for (const [label, icon, how] of items) {
+			const possible = canRearrange(entry.path, how);
+			menu.addItem((item) =>
+				item
+					.setTitle(label)
+					.setIcon(icon)
+					// Shown but unavailable, rather than hidden: a menu whose
+					// items move about is harder to use than one where the same
+					// four are always in the same places.
+					.setDisabled(!possible)
+					.onClick(() => {
+						if (possible) this.rearrangeBookmark(entry, how);
+					}),
+			);
+		}
+		const rect = anchor.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
+	}
+
+	// One entry moved, with the focus following it so a run of keystrokes
+	// carries an entry as far as it is meant to go.
+	private rearrangeBookmark(entry: { path: number[]; title: string; pageNumber: number }, how: BookmarkRearrange): void {
+		this.refocusBookmark = { title: entry.title, pageNumber: entry.pageNumber, file: this.currentFile };
+		const common = { path: entry.path, expected: entry.title };
+		this.changeBookmark(how.kind === 'move' ? { kind: 'move', ...common, by: how.by } : { kind: how.kind, ...common });
+	}
+
+	// For the commands in main.ts: the entry the keyboard is on, rearranged.
+	// False when there is none, so the command does not offer itself.
+	rearrangeFocusedBookmark(how: BookmarkRearrange, checking: boolean): boolean {
+		const entry = this.focusedBookmark;
+		if (!entry || this.navPanel?.hidden !== false) return false;
+		// The same answer the menu greys an item out by, so a bound key does
+		// nothing where the menu offers nothing — and so holding one down to
+		// carry a chapter simply stops at the end instead of raising a notice
+		// for every further press.
+		if (!canRearrange(entry.path, how)) return false;
+		if (!checking) this.rearrangeBookmark(entry, how);
+		return true;
+	}
+
+	private bookmarkButton(host: HTMLElement, icon: string, fallback: string, tooltip: string, run: (button: HTMLElement) => void): void {
 		const button = host.createEl('button', { cls: 'inkling-nav-bookmark-action' });
 		button.type = 'button';
 		setIconOrText(button, icon, fallback);
 		setTooltip(button, tooltip);
 		button.setAttribute('aria-label', tooltip);
-		button.addEventListener('click', run);
+		button.addEventListener('click', () => run(button));
 	}
 
 	private nameBookmark(heading: string, initial: string, done: (title: string) => void): void {
@@ -3478,7 +3629,9 @@ export class PdfAnnotateView extends FileView {
 			if (changed && panelOpen && this.navPanel) {
 				this.navPanel.hidden = false;
 				this.markCurrentChapter();
+				this.applyBookmarkFocus();
 			}
+			if (!changed) this.refocusBookmark = null;
 		});
 	}
 

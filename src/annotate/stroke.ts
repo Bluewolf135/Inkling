@@ -74,59 +74,6 @@ function withoutRepeats(points: Point[]): Point[] {
 	return kept;
 }
 
-function halfWidthAt(point: Point, baseWidth: number): number {
-	// A point with no pressure draws at full width, so a stroke whose device
-	// only sometimes reported pressure doesn't develop a hairline gap
-	// wherever the report went missing.
-	const pressure = typeof point.p === 'number' && Number.isFinite(point.p) ? Math.min(Math.max(point.p, 0), 1) : 1;
-	return (baseWidth * (MIN_PRESSURE_SCALE + (1 - MIN_PRESSURE_SCALE) * pressure)) / 2;
-}
-
-// A closed ring around the stroke, wide where the pen pressed and narrow
-// where it did not — the shape that gets filled, since neither a canvas
-// stroke nor a PDF `S` operator can vary a line's width along its length.
-//
-// The ring runs down one side of the stroke and back up the other, so a
-// sample's two edge points sit at mirrored positions in the array: `index`
-// and `2 * sampleCount - 1 - index`. That is what lets a test measure the
-// width the outline actually has rather than restate the formula.
-export function outlinePath(points: Point[], baseWidth: number): Point[] {
-	const samples = withoutRepeats(points);
-	if (samples.length < 2) return [];
-
-	const left: Point[] = [];
-	const right: Point[] = [];
-	let lastNormal: Point | null = null;
-
-	for (let index = 0; index < samples.length; index++) {
-		const current = samples[index];
-		if (!current) continue;
-		// The direction *through* this sample rather than out of it, so a
-		// corner's offset splits the difference between its two segments
-		// instead of jumping.
-		const before = samples[Math.max(0, index - 1)] ?? current;
-		const after = samples[Math.min(samples.length - 1, index + 1)] ?? current;
-		const dx = after.x - before.x;
-		const dy = after.y - before.y;
-		const length = Math.hypot(dx, dy);
-		// Annotated, because it feeds lastNormal and lastNormal feeds it back:
-		// without this the type is self-referential and inferred as any.
-		const normal: Point | null = length > 0 ? { x: -dy / length, y: dx / length } : lastNormal;
-		if (!normal) continue;
-		lastNormal = normal;
-
-		const half = halfWidthAt(current, baseWidth);
-		left.push({ x: current.x + normal.x * half, y: current.y + normal.y * half });
-		right.push({ x: current.x - normal.x * half, y: current.y - normal.y * half });
-	}
-
-	if (left.length < 2) return [];
-	const ring = [...left, ...right.reverse()];
-	const start = ring[0];
-	if (start) ring.push(start);
-	return ring;
-}
-
 // ---- Pens ----
 //
 // Two pens, and how each turns the path the hand took into ink. Everything a
