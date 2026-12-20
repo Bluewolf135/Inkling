@@ -57,6 +57,23 @@ import { backUp, type BackupReason } from './backups';
 // main.ts name the action and the view supplies the entry that has focus.
 export type BookmarkRearrange = { kind: 'move'; by: -1 | 1 } | { kind: 'indent' } | { kind: 'outdent' };
 
+// Whether a rearrangement can apply to the entry at `path`, from the path
+// alone. Indenting means becoming a child of the entry above at the same
+// level, so the first of its level has nothing to go under; the same one
+// has nothing to move up past; and an entry already at the top level has
+// nowhere further out to go.
+//
+// Moving down is the one that cannot be answered here: knowing whether an
+// entry is last needs the file, since an entry whose destination does not
+// resolve keeps its place there while being left out of the panel. That one
+// stays offered and is refused by outline.ts if it turns out to be last.
+export function canRearrange(path: readonly number[], how: BookmarkRearrange): boolean {
+	const index = path[path.length - 1] ?? 0;
+	if (how.kind === 'outdent') return path.length > 1;
+	if (how.kind === 'indent') return index > 0;
+	return how.by > 0 || index > 0;
+}
+
 // A page's size as it is seen: its crop box, the part a reader shows, turned
 // the way the page is turned — so a page added after it, upright and
 // uncropped, comes out the same shape on screen.
@@ -3540,11 +3557,18 @@ export class PdfAnnotateView extends FileView {
 			['Outdent', 'chevron-left', { kind: 'outdent' }],
 		];
 		for (const [label, icon, how] of items) {
+			const possible = canRearrange(entry.path, how);
 			menu.addItem((item) =>
 				item
 					.setTitle(label)
 					.setIcon(icon)
-					.onClick(() => this.rearrangeBookmark(entry, how)),
+					// Shown but unavailable, rather than hidden: a menu whose
+					// items move about is harder to use than one where the same
+					// four are always in the same places.
+					.setDisabled(!possible)
+					.onClick(() => {
+						if (possible) this.rearrangeBookmark(entry, how);
+					}),
 			);
 		}
 		const rect = anchor.getBoundingClientRect();
@@ -3564,6 +3588,11 @@ export class PdfAnnotateView extends FileView {
 	rearrangeFocusedBookmark(how: BookmarkRearrange, checking: boolean): boolean {
 		const entry = this.focusedBookmark;
 		if (!entry || this.navPanel?.hidden !== false) return false;
+		// The same answer the menu greys an item out by, so a bound key does
+		// nothing where the menu offers nothing — and so holding one down to
+		// carry a chapter simply stops at the end instead of raising a notice
+		// for every further press.
+		if (!canRearrange(entry.path, how)) return false;
 		if (!checking) this.rearrangeBookmark(entry, how);
 		return true;
 	}

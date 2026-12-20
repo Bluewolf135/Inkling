@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { BookmarkChange } from '../../src/pdf/outline';
-import type { BookmarkRearrange } from '../../src/pdfView';
+import { canRearrange, type BookmarkRearrange } from '../../src/pdfView';
 import { openPdfView } from '../harness/pdfView';
 import { installSurfaceStubs } from '../harness/surface';
 
@@ -28,7 +28,7 @@ function onOutline(options: { focused?: boolean; panelOpen?: boolean } = {}) {
 	const innards = view as unknown as Innards;
 	innards.navPanel = { hidden: options.panelOpen === false };
 	innards.changeBookmark = (change) => changes.push(change);
-	if (options.focused !== false) innards.focusedBookmark = { path: [1, 0], title: 'Two.a', pageNumber: 4 };
+	if (options.focused !== false) innards.focusedBookmark = { path: [1, 1], title: 'Two.a', pageNumber: 4 };
 	return {
 		changes,
 		innards,
@@ -60,21 +60,21 @@ describe('rearranging the focused bookmark', () => {
 	it('moves the focused entry up and down by its own path', () => {
 		const up = onOutline();
 		up.rearrange({ kind: 'move', by: -1 });
-		expect(up.changes).toEqual([{ kind: 'move', path: [1, 0], expected: 'Two.a', by: -1 }]);
+		expect(up.changes).toEqual([{ kind: 'move', path: [1, 1], expected: 'Two.a', by: -1 }]);
 
 		const down = onOutline();
 		down.rearrange({ kind: 'move', by: 1 });
-		expect(down.changes).toEqual([{ kind: 'move', path: [1, 0], expected: 'Two.a', by: 1 }]);
+		expect(down.changes).toEqual([{ kind: 'move', path: [1, 1], expected: 'Two.a', by: 1 }]);
 	});
 
 	it('indents and outdents the focused entry', () => {
 		const indent = onOutline();
 		indent.rearrange({ kind: 'indent' });
-		expect(indent.changes).toEqual([{ kind: 'indent', path: [1, 0], expected: 'Two.a' }]);
+		expect(indent.changes).toEqual([{ kind: 'indent', path: [1, 1], expected: 'Two.a' }]);
 
 		const outdent = onOutline();
 		outdent.rearrange({ kind: 'outdent' });
-		expect(outdent.changes).toEqual([{ kind: 'outdent', path: [1, 0], expected: 'Two.a' }]);
+		expect(outdent.changes).toEqual([{ kind: 'outdent', path: [1, 1], expected: 'Two.a' }]);
 	});
 
 	// Rewriting the file reloads the view and rebuilds the panel. Without
@@ -143,5 +143,72 @@ describe('marking the chapter being read', () => {
 
 	it('marks nothing when every entry is further on', () => {
 		expect(panelShowing([5, 9], 2)).toBeNull();
+	});
+});
+
+// Which of the four a given entry can actually take. The menu greys the rest
+// out and the commands decline them, so an action that cannot work is never
+// offered — this is the single answer both ask.
+describe('whether a rearrangement is possible at all', () => {
+	const up: BookmarkRearrange = { kind: 'move', by: -1 };
+	const down: BookmarkRearrange = { kind: 'move', by: 1 };
+	const indent: BookmarkRearrange = { kind: 'indent' };
+	const outdent: BookmarkRearrange = { kind: 'outdent' };
+
+	// Indenting means becoming a child of the entry above at the same level.
+	// Every "Kicking the Tires" in Black Hat Python is an only child, which is
+	// what made this worth showing rather than refusing after the fact.
+	it('refuses to indent or move up the first entry of its level', () => {
+		expect(canRearrange([0], indent)).toBe(false);
+		expect(canRearrange([0], up)).toBe(false);
+		expect(canRearrange([3, 0], indent)).toBe(false);
+		expect(canRearrange([3, 0], up)).toBe(false);
+	});
+
+	it('allows both for an entry with a sibling above it', () => {
+		expect(canRearrange([1], indent)).toBe(true);
+		expect(canRearrange([1], up)).toBe(true);
+		expect(canRearrange([3, 2], indent)).toBe(true);
+	});
+
+	it('refuses to outdent an entry already at the top level', () => {
+		expect(canRearrange([0], outdent)).toBe(false);
+		expect(canRearrange([5], outdent)).toBe(false);
+	});
+
+	it('allows outdenting anything nested', () => {
+		expect(canRearrange([0, 0], outdent)).toBe(true);
+		expect(canRearrange([2, 1, 0], outdent)).toBe(true);
+	});
+
+	// Whether an entry is last cannot be told from its path: one whose
+	// destination does not resolve holds its place in the file while being
+	// left out of the panel. outline.ts refuses it if it turns out to be last.
+	it('always offers moving down, which only the file can answer', () => {
+		expect(canRearrange([0], down)).toBe(true);
+		expect(canRearrange([9, 9], down)).toBe(true);
+	});
+});
+
+describe('commands decline what cannot be applied', () => {
+	it('does not offer indenting the first entry of its level', () => {
+		const panel = onOutline();
+		panel.innards.focusedBookmark = { path: [2, 0], title: 'Kicking the Tires', pageNumber: 41 };
+		expect(panel.rearrange({ kind: 'indent' }, true)).toBe(false);
+		expect(panel.rearrange({ kind: 'move', by: -1 }, true)).toBe(false);
+		expect(panel.changes).toEqual([]);
+	});
+
+	it('does not offer outdenting a top-level entry', () => {
+		const panel = onOutline();
+		panel.innards.focusedBookmark = { path: [1], title: 'Chapter 2', pageNumber: 31 };
+		expect(panel.rearrange({ kind: 'outdent' }, true)).toBe(false);
+	});
+
+	it('still offers what can be applied', () => {
+		const panel = onOutline();
+		panel.innards.focusedBookmark = { path: [2, 6], title: 'Building a TCP Proxy', pageNumber: 42 };
+		expect(panel.rearrange({ kind: 'indent' }, true)).toBe(true);
+		expect(panel.rearrange({ kind: 'outdent' }, true)).toBe(true);
 	});
 });
