@@ -13,7 +13,7 @@ import { sameInFile } from './pdf/annotationSync';
 import { mergeAnnotations } from './markdown/mergeInkBlocks';
 import { toArrayBuffer } from './binary';
 import { appendBinarySafely, canAppendBinary, writeBinarySafely } from './vaultWrite';
-import { compareProfiles, formatMediaBox, normalizeRotation, samplePageIndices, type StructureProfile } from './pdf/compatibility';
+import { compareProfiles, formatBox, normalizeRotation, samplePageIndices, type StructureProfile } from './pdf/compatibility';
 import { findMatches, flattenOutline, type OutlineEntry } from './pdf/navigation';
 import { changeBookmarks, type BookmarkChange } from './pdf/outline';
 import { BookmarkNameModal, RemoveBookmarkModal } from './bookmarkModals';
@@ -396,7 +396,7 @@ async function profileFromPdfJs(pdf: PDFDocumentProxy): Promise<StructureProfile
 		const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = page.view;
 		sampledPages.push({
 			index,
-			page: { mediaBox: formatMediaBox(x1, y1, x2 - x1, y2 - y1), rotation: normalizeRotation(page.rotate) },
+			page: { shownBox: formatBox(x1, y1, x2 - x1, y2 - y1), rotation: normalizeRotation(page.rotate) },
 		});
 	}
 	return { pageCount: pdf.numPages, sampledPages };
